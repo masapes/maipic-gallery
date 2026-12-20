@@ -32,7 +32,8 @@ function isAdmin(req){const pw=process.env.ADMIN_PASSWORD;return !!pw&&safeEqual
 function ip(req){return String((req.headers['x-forwarded-for']||'').split(',')[0]||'local').trim()}
 async function limit(key,max,sec){try{const n=await redis(['INCR',key]);if(n===1)await redis(['EXPIRE',key,sec]);return n<=max}catch(e){return true}}
 async function overrides(){try{const a=await redis(['HGETALL','works']);const o={};for(let i=0;i<a.length;i+=2){try{o[a[i]]=JSON.parse(a[i+1])}catch(e){}}return o}catch(e){return {}}}
-const money=n=>Number(n).toLocaleString('ru-RU')+' сум';
+const money=n=>
+  Number(n).toLocaleString('ru-RU').replace(/\u00A0/g,' ')+' сум';
 async function catalogText(){
   const ov=await overrides();
   return BASE.map(([id,title,price,desc])=>{
