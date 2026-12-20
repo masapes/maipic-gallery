@@ -50,4 +50,4 @@ async function catalogText(){
     return '- '+title+': '+(req?'Цена по запросу':money(p))+(desc?' · Сюжет: '+desc:'')+(v.sold?' · продана':'')+(v.discount?' · скидка возможна'+(v.minPrice?', минимальная цена '+money(v.minPrice):''):' · скидка не предусмотрена');
   }).join('\n');
 }
-module.exports={BASE,RULES,redis,isAdmin,ip,limit,overrides,catalogText};
+module.exports={BASE,RULES,redis,isAdmin,ip,limit,overrides,catalogText,money};
