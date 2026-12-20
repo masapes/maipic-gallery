@@ -17,9 +17,26 @@ module.exports=async(req,res)=>{
       const model=process.env.GEMINI_MODEL||'gemini-flash-latest';
       const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'POST',headers:{'x-goog-api-key':process.env.GEMINI_API_KEY,'content-type':'application/json'},
         body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents:[...hist.map(([r_,t])=>({role:r_==='u'?'user':'model',parts:[{text:t}]})),{role:'user',parts:[{text:q}]}],generationConfig:{temperature:0.4,maxOutputTokens:400}})});
-      const j=await r.json(); if(!r.ok) throw new Error('llm'); text=((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('');
+      const j=await r.json();
+
+if(!r.ok) {
+  console.error('GEMINI ERROR:', j);
+  throw new Error(
+    'Gemini '+r.status+': '+(j.error?.message || 'Unknown error')
+  );
+}
+
+text=((j.candidates||[])[0]?.content?.parts||[])
+  .map(p=>p.text||'')
+  .join('');
     }else return res.status(503).json({error:'no_key'});
     if(!text.trim()) throw new Error('empty');
     return res.status(200).json({text:text.trim()});
-  }catch(e){return res.status(500).json({error:'server'})}
+}catch(e){
+  console.error('CHAT ERROR:', e);
+  return res.status(500).json({
+    error:'server',
+    detail:String(e.message || e).slice(0,300)
+  });
+}
 };
