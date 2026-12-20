@@ -1,94 +1,322 @@
-const {RULES,BASE,ip,limit,catalogText,overrides}=require('./_lib');
-module.exports=async(req,res)=>{
-  try{
-    if(req.method!=='POST') return res.status(405).json({error:'method'});
-    const b=req.body||{}; const q=String(b.question||'').trim().slice(0,300);
-   
-if(/сколько стоит|какая цена|цена картины/i.test(q)){
-  const works = BASE.filter(([id,title]) =>
-    q.toLowerCase().includes(title.toLowerCase()) ||
-    title.toLowerCase().includes(q.toLowerCase().replace(/сколько стоит|какая цена|цена картины/gi,'').trim().replace(/[«»"]/g,''))
-  );
 
-  if(works.length){
-    const ov = await overrides();
-    const [id,title,price] = works[0];
-    const v = ov[id] || {};
-    const p = ('price' in v) ? v.price : price;
+const {
+  BASE,
+  RULES,
+  ip,
+  limit,
+  overrides,
+  money
+} = require('./_lib');
 
-    const answer = v.sold
-      ? `Картина «${title}» уже продана.`
-      : (v.onRequest || p == null)
-        ? `Цена картины «${title}» предоставляется по запросу.`
-        : `Картина «${title}» стоит ${Number(p).toLocaleString('ru-RU')} сум.`;
-
-    return res.status(200).json({text:answer});
-  }
-}
-    if(!(await limit('rl:chat:'+ip(req),20,60))) return res.status(429).json({error:'rate'});
-    const hist=(Array.isArray(b.history)?b.history:[]).slice(-8).filter(x=>Array.isArray(x)&&typeof x[1]==='string').map(x=>[x[0]==='u'?'u':'a',x[1].slice(0,1500)]);
-    while(hist.length&&hist[0][0]!=='u') hist.shift();
-    const system=RULES+'\n\nКаталог:\n'+await catalogText()+'\n\nОтвечай как ассистент, одним сообщением.';
-    let text='';
-    if(process.env.ANTHROPIC_API_KEY){
-      const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'x-api-key':process.env.ANTHROPIC_API_KEY,'anthropic-version':'2023-06-01','content-type':'application/json'},
-        body:JSON.stringify({model:process.env.ANTHROPIC_MODEL||'claude-haiku-5-5',max_tokens:400,system,messages:[...hist.map(([r_,t])=>({role:r_==='u'?'user':'assistant',content:t})),{role:'user',content:q}]})});
-      const j=await r.json(); if(!r.ok) throw new Error('llm'); text=(j.content||[]).map(c=>c.text||'').join('');
-    }else if(process.env.GEMINI_API_KEY){
-     const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
-
-const r = await fetch(
-  'https://generativelanguage.googleapis.com/v1beta/models/' +
-  model + ':generateContent',
-  {
-    method: 'POST',
-    headers: {
-      'x-goog-api-key': process.env.GEMINI_API_KEY,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: system }]
-      },
-      contents: [
-        ...hist.map(([role, message]) => ({
-          role: role === 'u' ? 'user' : 'model',
-          parts: [{ text: message }]
-        })),
-        {
-          role: 'user',
-          parts: [{ text: q }]
-        }
-      ],
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: 500
-      }
-    })
-  }
-);
-
-const j = await r.json();
-
-if (!r.ok) {
-  console.error('GEMINI ERROR:', j);
-  throw new Error(
-    'Gemini ' + r.status + ': ' +
-    (j.error?.message || 'Unknown error')
-  );
+function normalize(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[«»"'.,!?;:()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-text = (j.candidates?.[0]?.content?.parts || [])
-  .map(p => p.text || '')
-  .join('');
-    }else return res.status(503).json({error:'no_key'});
-    if(!text.trim()) throw new Error('empty');
-    return res.status(200).json({text:text.trim()});
-}catch(e){
-  console.error('CHAT ERROR:', e);
-  return res.status(500).json({
-    error:'server',
-    detail:String(e.message || e).slice(0,300)
+function hasAny(q, words) {
+  return words.some(w => q.includes(w));
+}
+
+function findWork(q) {
+  return BASE.find(([id, title]) => {
+    const t = normalize(title);
+    return q.includes(t);
   });
 }
+
+async function localAnswer(question) {
+  const q = normalize(question);
+  const ov = await overrides();
+
+  // 1. Поиск конкретной картины
+  const work = findWork(q);
+
+  // 2. Цена картины
+  if (hasAny(q, ['сколько стоит', 'какая цена', 'цена картины', 'стоимость картины', 'цена на'])) {
+    if (work) {
+      const [id, title, basePrice] = work;
+      const v = ov[id] || {};
+      const price = ('price' in v) ? v.price : basePrice;
+
+      if (v.sold) {
+        return `Картина «${title}» уже продана.`;
+      }
+
+      if (v.onRequest || price == null) {
+        return `Цена картины «${title}» предоставляется по запросу. Вы можете оставить заявку в карточке работы.`;
+      }
+
+      return `Картина «${title}» стоит ${money(price)}.`;
+    }
+
+    return null;
+  }
+
+  // 3. Статус картины
+  if (work && hasAny(q, ['продана', 'продано', 'есть в наличии', 'доступна', 'можно купить', 'наличие'])) {
+    const [id, title] = work;
+    const v = ov[id] || {};
+
+    return v.sold
+      ? `Картина «${title}» уже продана.`
+      : `Картина «${title}» есть в каталоге. Чтобы уточнить детали покупки, оставьте заявку в карточке работы.`;
+  }
+
+  // 4. Описание картины
+  if (work && hasAny(q, ['расскажи', 'описание', 'что изображено', 'сюжет', 'про картину', 'опиши'])) {
+    const [id, title, price, description] = work;
+    const v = ov[id] || {};
+
+    return description
+      ? `«${title}» — ${description}.`
+      : `Дополнительное описание картины «${title}» можно уточнить у автора.`;
+  }
+
+  // 5. Список картин
+  if (hasAny(q, ['какие картины', 'список картин', 'что есть в галерее', 'покажи картины', 'какие работы', 'каталог картин'])) {
+    const items = BASE.map(([id, title, basePrice]) => {
+      const v = ov[id] || {};
+      const price = ('price' in v) ? v.price : basePrice;
+
+      if (v.sold) return `• ${title} — продана`;
+      if (v.onRequest || price == null) return `• ${title} — цена по запросу`;
+      return `• ${title} — ${money(price)}`;
+    });
+
+    return 'В каталоге представлены следующие работы:\n' + items.join('\n');
+  }
+
+  // 6. Приветствие
+  if (hasAny(q, ['привет', 'здравствуйте', 'добрый день', 'доброе утро', 'добрый вечер'])) {
+    return 'Здравствуйте! Добро пожаловать в MAIPIC Gallery. Я помогу вам узнать о картинах, ценах и условиях покупки.';
+  }
+
+  // 7. О галерее
+  if (hasAny(q, ['что такое maipic', 'что такое галерея', 'о галерее', 'расскажи о галерее', 'как работает галерея'])) {
+    return 'MAIPIC Gallery — онлайн-платформа для знакомства с картинами и общения покупателей с художниками. Здесь можно посмотреть каталог работ и оставить заявку на заинтересовавшую картину.';
+  }
+
+  // 8. Основатель
+  if (hasAny(q, ['кто основал', 'кто создал', 'основатель', 'кто владелец'])) {
+    return 'Платформу MAIPIC Gallery основала художник Хидирназарова Мария. Её работы представлены в каталоге.';
+  }
+
+  // 9. Валюта
+  if (hasAny(q, ['доллар', 'доллары', 'рубл', 'евро', 'валюта', 'в какой валюте'])) {
+    return 'Все цены на платформе указываются только в узбекских сумах. Пересчёт в другие валюты на платформе не предусмотрен.';
+  }
+
+  // 10. Кто устанавливает цену
+  if (hasAny(q, ['кто устанавливает цену', 'кто ставит цену', 'кто определяет стоимость'])) {
+    return 'Стоимость каждой работы устанавливает сам художник. Цены на платформе указываются в сумах.';
+  }
+
+  // 11. Скидка
+  if (hasAny(q, ['скидка', 'скидки', 'торг', 'дешевле', 'снизить цену'])) {
+    if (work) {
+      const [id, title] = work;
+      const v = ov[id] || {};
+
+      if (v.discount) {
+        return `Для картины «${title}» скидка возможна. Минимальную цену можно уточнить у автора через заявку.`;
+      }
+
+      return `Для картины «${title}» скидка не предусмотрена в каталоге. Возможность изменения цены может согласовать только автор. Вы можете оставить заявку.`;
+    }
+
+    return 'Возможность скидки зависит от конкретной картины. Если в каталоге указано, что скидка возможна, её условия можно обсудить через заявку. В остальных случаях цену может изменить только автор.';
+  }
+
+  // 12. Как купить картину
+  if (hasAny(q, ['как купить', 'хочу купить', 'как приобрести', 'покупка картины', 'приобрести картину'])) {
+    return 'Выберите понравившуюся картину в каталоге и нажмите кнопку «Оставить заявку» в её карточке. После отправки заявки автор свяжется с вами самостоятельно.';
+  }
+
+  // 13. Как оставить заявку
+  if (hasAny(q, ['как оставить заявку', 'оставить заявку', 'отправить заявку', 'где заявка'])) {
+    return 'Нажмите кнопку «Оставить заявку» в карточке выбранной картины, заполните необходимые данные и отправьте форму. Автор свяжется с вами самостоятельно.';
+  }
+
+  // 14. Связь с автором
+  if (hasAny(q, ['связаться с художником', 'связь с автором', 'контакт художника', 'кто свяжется'])) {
+    return 'После отправки заявки автор картины свяжется с вами самостоятельно.';
+  }
+
+  // 15. Доставка и оплата
+  if (hasAny(q, ['доставка', 'оплата', 'доставляют', 'как оплачивать', 'способ оплаты'])) {
+    return 'Условия доставки и оплаты необходимо уточнить у автора выбранной картины. Вы можете оставить заявку в карточке работы.';
+  }
+
+  // 16. Как стать художником
+  if (hasAny(q, ['стать художником', 'стать автором', 'добавить свои картины', 'добавить работы', 'зарегистрироваться как художник', 'подключиться как автор'])) {
+    return 'Новые художники смогут подключаться к платформе после запуска. Вы можете оставить заявку с пометкой «Хочу стать автором».';
+  }
+
+  // 17. Тарифы
+  if (hasAny(q, ['тариф', 'тарифы', 'базовый', 'премиум', 'сколько стоит размещение'])) {
+    return 'На платформе предусмотрены два тарифа:\n\nБазовый — бесплатно, до 5 работ на странице. Комиссия с продажи — 15%.\n\nПремиум — 90 000 сум в месяц, до 30 работ, место в подборках каталога и статистика заявок. Комиссия также составляет 15%. Оплата тарифа вносится отдельно.';
+  }
+
+  // 18. Базовый тариф
+  if (hasAny(q, ['бесплатный тариф', 'бесплатно разместить', 'базовый тариф'])) {
+    return 'Тариф «Базовый» бесплатный. Он позволяет разместить до 5 работ на странице. Комиссия платформы составляет 15% от подтверждённой продажи.';
+  }
+
+  // 19. Премиум
+  if (hasAny(q, ['премиум тариф', 'что дает премиум', 'преимущества премиум', 'премиум'])) {
+    return 'Тариф «Премиум» стоит 90 000 сум в месяц. Он включает до 30 работ на странице, место в подборках каталога и статистику заявок по каждой работе. Комиссия с продажи остаётся 15%.';
+  }
+
+  // 20. Комиссия
+  if (hasAny(q, ['комиссия', 'сколько забирает платформа', 'процент платформы', 'процент с продажи'])) {
+    return 'Комиссия платформы составляет 15% от цены продажи, подтверждённой художником. Остальные 85% получает художник. Плата за тариф «Премиум», если он выбран, вносится отдельно.';
+  }
+
+  // 21. Расчёт дохода художника
+  if (hasAny(q, ['сколько получит художник', 'сколько останется художнику', 'рассчитать комиссию', 'расчет комиссии'])) {
+    const numbers = q.match(/\d[\d\s]*/g);
+    if (numbers && numbers.length) {
+      const amount = Number(numbers[0].replace(/\s/g, ''));
+      if (Number.isFinite(amount) && amount > 0 && amount <= 100000000000) {
+        const commission = amount * 0.15;
+        const artist = amount - commission;
+        return `При продаже за ${money(amount)} комиссия платформы составит ${money(commission)}, а художник получит ${money(artist)}.`;
+      }
+    }
+
+    return 'Комиссия составляет 15%, художнику остаётся 85% от подтверждённой цены продажи. Например, при продаже за 500 000 сум художник получит 425 000 сум.';
+  }
+
+  // 22. Размер, техника и год
+  if (work && hasAny(q, ['размер', 'техника', 'материал', 'год написания', 'когда написана'])) {
+    return `Размер, технику и год создания картины «${work[1]}» можно уточнить у автора. Эти сведения не указаны в каталоге.`;
+  }
+
+  // 23. Общий вопрос о картинах
+  if (hasAny(q, ['подобрать картину', 'посоветуй картину', 'помоги выбрать', 'что посоветуешь'])) {
+    return 'Я помогу подобрать работу по сюжету. Расскажите, какие картины вам нравятся: пейзажи, цветы, природа или натюрморты.';
+  }
+
+  return null;
+}
+
+module.exports = async (req, res) => {
+  try {
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'method' });
+    }
+
+    const body = req.body || {};
+    const q = String(body.question || '').trim().slice(0, 300);
+
+    if (!q) {
+      return res.status(400).json({ error: 'bad_request' });
+    }
+
+    if (!(await limit('rl:chat:' + ip(req), 20, 60))) {
+      return res.status(429).json({
+        text: 'Слишком много сообщений. Пожалуйста, попробуйте немного позже.'
+      });
+    }
+
+    // Сначала проверяем локальные ответы
+    const local = await localAnswer(q);
+
+    if (local) {
+      return res.status(200).json({ text: local });
+    }
+
+    // Если Gemini недоступен, локальные ответы всё равно работают
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(200).json({
+        text: 'Я могу помочь с вопросами о картинах, ценах, покупке и условиях платформы. Попробуйте уточнить ваш вопрос.'
+      });
+    }
+
+    const hist = (Array.isArray(body.history) ? body.history : [])
+      .slice(-8)
+      .filter(x => Array.isArray(x) && typeof x[1] === 'string')
+      .map(x => [
+        x[0] === 'u' ? 'u' : 'a',
+        x[1].slice(0, 1500)
+      ]);
+
+    while (hist.length && hist[0][0] !== 'u') {
+      hist.shift();
+    }
+
+    const system =
+      RULES +
+      '\n\nКаталог:\n' +
+      await require('./_lib').catalogText() +
+      '\n\nОтвечай как ассистент галереи. Не придумывай факты.';
+
+    const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
+
+    const response = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/' +
+        model +
+        ':generateContent',
+      {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': process.env.GEMINI_API_KEY,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: system }]
+          },
+          contents: [
+            ...hist.map(([role, text]) => ({
+              role: role === 'u' ? 'user' : 'model',
+              parts: [{ text }]
+            })),
+            {
+              role: 'user',
+              parts: [{ text: q }]
+            }
+          ],
+          generationConfig: {
+            temperature: 0.4,
+            maxOutputTokens: 400
+          }
+        })
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      console.error('GEMINI ERROR:', response.status, data);
+
+      return res.status(200).json({
+        text: 'Сейчас я могу отвечать на основные вопросы о галерее, картинах, ценах и покупке. Попробуйте задать вопрос немного иначе.'
+      });
+    }
+
+    const answer = ((data.candidates || [])[0]?.content?.parts || [])
+      .map(part => part.text || '')
+      .join('')
+      .trim();
+
+    if (!answer) {
+      return res.status(200).json({
+        text: 'Не удалось подготовить ответ. Попробуйте задать вопрос о картинах, ценах или работе галереи.'
+      });
+    }
+
+    return res.status(200).json({ text: answer });
+
+  } catch (error) {
+    console.error('CHAT ERROR:', error);
+
+    return res.status(200).json({
+      text: 'Сейчас интеллектуальный помощник временно ограничен. Я могу помочь с основными вопросами о картинах, ценах и условиях галереи.'
+    });
+  }
 };
