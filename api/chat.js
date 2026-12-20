@@ -35,23 +35,51 @@ if(/сколько стоит|какая цена|цена картины/i.test
         body:JSON.stringify({model:process.env.ANTHROPIC_MODEL||'claude-haiku-5-5',max_tokens:400,system,messages:[...hist.map(([r_,t])=>({role:r_==='u'?'user':'assistant',content:t})),{role:'user',content:q}]})});
       const j=await r.json(); if(!r.ok) throw new Error('llm'); text=(j.content||[]).map(c=>c.text||'').join('');
     }else if(process.env.GEMINI_API_KEY){
-      const model=process.env.GEMINI_MODEL||'gemini-flash-latest';
-      const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'POST',headers:{'x-goog-api-key':process.env.GEMINI_API_KEY,'content-type':'application/json'},
-        body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents:[...hist.map(([r_,t])=>({role:r_==='u'?'user':'model',parts:[{text:t}]})),{role:'user',parts:[{text:q}]}],generationConfig:{
-  temperature:0.2,
-  maxOutputTokens:500
-}})});
-      const j=await r.json();
+     const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
 
-if(!r.ok) {
+const r = await fetch(
+  'https://generativelanguage.googleapis.com/v1beta/models/' +
+  model + ':generateContent',
+  {
+    method: 'POST',
+    headers: {
+      'x-goog-api-key': process.env.GEMINI_API_KEY,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: system }]
+      },
+      contents: [
+        ...hist.map(([role, message]) => ({
+          role: role === 'u' ? 'user' : 'model',
+          parts: [{ text: message }]
+        })),
+        {
+          role: 'user',
+          parts: [{ text: q }]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.2,
+        maxOutputTokens: 500
+      }
+    })
+  }
+);
+
+const j = await r.json();
+
+if (!r.ok) {
   console.error('GEMINI ERROR:', j);
   throw new Error(
-    'Gemini '+r.status+': '+(j.error?.message || 'Unknown error')
+    'Gemini ' + r.status + ': ' +
+    (j.error?.message || 'Unknown error')
   );
 }
 
-text=((j.candidates||[])[0]?.content?.parts||[])
-  .map(p=>p.text||'')
+text = (j.candidates?.[0]?.content?.parts || [])
+  .map(p => p.text || '')
   .join('');
     }else return res.status(503).json({error:'no_key'});
     if(!text.trim()) throw new Error('empty');
