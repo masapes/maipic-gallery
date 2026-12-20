@@ -16,7 +16,10 @@ module.exports=async(req,res)=>{
     }else if(process.env.GEMINI_API_KEY){
       const model=process.env.GEMINI_MODEL||'gemini-flash-latest';
       const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'POST',headers:{'x-goog-api-key':process.env.GEMINI_API_KEY,'content-type':'application/json'},
-        body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents:[...hist.map(([r_,t])=>({role:r_==='u'?'user':'model',parts:[{text:t}]})),{role:'user',parts:[{text:q}]}],generationConfig:{temperature:0.4,maxOutputTokens:400}})});
+        body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents:[...hist.map(([r_,t])=>({role:r_==='u'?'user':'model',parts:[{text:t}]})),{role:'user',parts:[{text:q}]}],generationConfig:{
+  temperature:0.2,
+  maxOutputTokens:500
+}})});
       const j=await r.json();
 
 if(!r.ok) {
