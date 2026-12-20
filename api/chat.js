@@ -1,9 +1,30 @@
-const {RULES,ip,limit,catalogText}=require('./_lib');
+const {RULES,BASE,ip,limit,catalogText,overrides}=require('./_lib');
 module.exports=async(req,res)=>{
   try{
     if(req.method!=='POST') return res.status(405).json({error:'method'});
     const b=req.body||{}; const q=String(b.question||'').trim().slice(0,300);
-    if(!q) return res.status(400).json({error:'bad_request'});
+   
+if(/сколько стоит|какая цена|цена картины/i.test(q)){
+  const works = BASE.filter(([id,title]) =>
+    q.toLowerCase().includes(title.toLowerCase()) ||
+    title.toLowerCase().includes(q.toLowerCase().replace(/сколько стоит|какая цена|цена картины/gi,'').trim().replace(/[«»"]/g,''))
+  );
+
+  if(works.length){
+    const ov = await overrides();
+    const [id,title,price] = works[0];
+    const v = ov[id] || {};
+    const p = ('price' in v) ? v.price : price;
+
+    const answer = v.sold
+      ? `Картина «${title}» уже продана.`
+      : (v.onRequest || p == null)
+        ? `Цена картины «${title}» предоставляется по запросу.`
+        : `Картина «${title}» стоит ${Number(p).toLocaleString('ru-RU')} сум.`;
+
+    return res.status(200).json({text:answer});
+  }
+}
     if(!(await limit('rl:chat:'+ip(req),20,60))) return res.status(429).json({error:'rate'});
     const hist=(Array.isArray(b.history)?b.history:[]).slice(-8).filter(x=>Array.isArray(x)&&typeof x[1]==='string').map(x=>[x[0]==='u'?'u':'a',x[1].slice(0,1500)]);
     while(hist.length&&hist[0][0]!=='u') hist.shift();
